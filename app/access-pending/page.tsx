@@ -3,8 +3,7 @@ import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { Suspense } from "react";
 import { signOut } from "@/app/actions";
-import { ensureUserAccess } from "@/lib/neon/access";
-import { getNeonAuth } from "@/lib/neon/auth";
+import { getCurrentUser } from "@/lib/auth/session";
 
 export const instant = false;
 
@@ -18,13 +17,11 @@ export default function AccessPendingPage() {
 
 async function PendingContent() {
   await connection();
-  const { data, error } = await getNeonAuth().getSession();
-  if (error) throw new Error(`Unable to verify the current session (${error.code}).`);
-  if (!data?.user) redirect("/");
-  if (!data.user.emailVerified) redirect("/auth/verify-email");
+  const user = await getCurrentUser();
+  if (!user) redirect("/");
+  if (!user.email_verified_at) redirect("/auth/verify-email");
 
-  const access = await ensureUserAccess(data.user);
-  if (!access || access.status === "approved") redirect("/dashboard");
+  if (user.status === "approved") redirect("/dashboard");
 
   return (
     <main className="auth-shell">
@@ -32,11 +29,11 @@ async function PendingContent() {
         <div className="brand-mark" aria-hidden="true">ॐ</div>
         <p className="eyebrow">ACCOUNT ACCESS</p>
         <h1 id="access-title">
-          {access.status === "pending" ? "Approval is pending." : "Access was not approved."}
+          {user.status === "pending" ? "Approval is pending." : "Access was not approved."}
         </h1>
         <p className="auth-description">
-          {access.status === "pending"
-            ? `Your email is verified. An administrator must approve ${access.email} before you can access pilgrim profiles.`
+          {user.status === "pending"
+            ? `Your email is verified. An administrator must approve ${user.email} before you can access pilgrim profiles.`
             : "Your account does not currently have access to pilgrim profiles. Contact the app administrator if you think this is a mistake."}
         </p>
         <div className="form-stack">

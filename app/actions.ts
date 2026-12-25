@@ -4,12 +4,27 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { decryptPilgrimDetails, encryptPilgrimDetails } from "@/lib/pilgrim-encryption";
 import {
+  authenticatePassword,
+  clearRateLimit,
+  consumeRateLimit,
+  createPasswordResetToken,
+  createUnverifiedAccount,
+  createVerificationToken,
+  isValidEmail,
   requireAdmin,
   requireApprovedUser,
-  setUserAccess,
-} from "@/lib/neon/access";
-import { getNeonAuth } from "@/lib/neon/auth";
-import { createDataApiClient } from "@/lib/neon/data-api";
+  resetPasswordWithToken,
+  updateAccountAccess,
+  verifyEmailToken,
+} from "@/lib/auth/accounts";
+import { sendPasswordResetEmail, sendVerificationEmail } from "@/lib/auth/email";
+import { isValidPassword } from "@/lib/auth/passwords";
+import { clearSession, createSession } from "@/lib/auth/session";
+import {
+  createPilgrimForUser,
+  deletePilgrimForUser,
+  getPilgrimIdForUser,
+} from "@/lib/neon/pilgrims";
 
 const acceptedIdTypes = new Set(["Aadhaar", "Passport", "Voter ID", "Other"]);
 
@@ -33,18 +48,28 @@ function isValidDateOfBirth(value: string) {
   );
 }
 
+function isValidOpaqueToken(token: string) {
+  return /^[A-Za-z0-9_-]{43}$/.test(token);
+}
+
 export async function signIn(formData: FormData) {
   const email = readText(formData, "email").toLowerCase();
   const password = formData.get("password");
-  if (!email || typeof password !== "string" || !password) {
+  if (!email || typeof password !== "string" || !password || password.length > 128) {
     redirect("/?error=sign-in-failed");
   }
 
-  const { error } = await getNeonAuth().signIn.email({ email, password });
-  if (error) {
-    redirect("/?error=sign-in-failed");
-  }
+  const allowed = await consumeRateLimit("sign-in", email, 10);
+  if (!allowed) redirect("/?error=sign-in-failed");
 
+  const account = await authenticatePassword(email, password);
+  if (!account) redirect("/?error=sign-in-failed");
+
+  await clearRateLimit("sign-in", email);
+  if (!account.email_verified_at) redirect("/auth/verify-email?status=verify-first");
+
+  await clearSession();
+  await createSession(account.id);
   redirect("/dashboard");
 }
 
@@ -55,39 +80,118 @@ export async function signUp(formData: FormData) {
   if (
     name.length < 2 ||
     name.length > 100 ||
-    !email ||
+    !isValidEmail(email) ||
     typeof password !== "string" ||
-    password.length < 12
+    !isValidPassword(password)
   ) {
     redirect("/?error=invalid-sign-up");
   }
 
-  const { error } = await getNeonAuth().signUp.email({
-    name,
-    email,
-    password,
-    callbackURL: "/dashboard",
-  });
-  if (error) {
+  if (!(await consumeRateLimit("sign-up", email, 5))) {
     redirect("/?error=sign-up-failed");
   }
 
-  redirect("/auth/verify-email");
+  const token = await createUnverifiedAccount(name, email, password);
+  if (!token) redirect("/?error=sign-up-failed");
+
+  try {
+    await sendVerificationEmail(email, token);
+  } catch (error) {
+    console.error(
+      "Verification email delivery failed.",
+      error instanceof Error ? error.name : "Unknown error",
+    );
+    redirect("/auth/verify-email?error=email-send-failed");
+  }
+
+  redirect("/auth/verify-email?status=sent");
+}
+
+export async function resendVerificationEmail(formData: FormData) {
+  const email = readText(formData, "email").toLowerCase();
+  if (!isValidEmail(email)) redirect("/auth/verify-email?status=requested");
+  if (!(await consumeRateLimit("verify-email", email, 3))) {
+    redirect("/auth/verify-email?status=requested");
+  }
+
+  const token = await createVerificationToken(email);
+  if (token) {
+    try {
+      await sendVerificationEmail(email, token);
+    } catch (error) {
+      console.error(
+        "Verification email delivery failed.",
+        error instanceof Error ? error.name : "Unknown error",
+      );
+      redirect("/auth/verify-email?error=email-send-failed");
+    }
+  }
+
+  redirect("/auth/verify-email?status=requested");
+}
+
+export async function verifyEmail(formData: FormData) {
+  const token = readText(formData, "token");
+  if (!isValidOpaqueToken(token) || !(await verifyEmailToken(token))) {
+    redirect("/auth/verify-email?error=invalid-token");
+  }
+
+  redirect("/auth/verify-email?status=verified");
+}
+
+export async function requestPasswordReset(formData: FormData) {
+  const email = readText(formData, "email").toLowerCase();
+  if (!isValidEmail(email)) redirect("/auth/forgot-password?status=requested");
+  if (!(await consumeRateLimit("password-reset", email, 3))) {
+    redirect("/auth/forgot-password?status=requested");
+  }
+
+  const token = await createPasswordResetToken(email);
+  if (token) {
+    try {
+      await sendPasswordResetEmail(email, token);
+    } catch (error) {
+      console.error(
+        "Password reset email delivery failed.",
+        error instanceof Error ? error.name : "Unknown error",
+      );
+      redirect("/auth/forgot-password?error=email-send-failed");
+    }
+  }
+
+  redirect("/auth/forgot-password?status=requested");
+}
+
+export async function resetPassword(formData: FormData) {
+  const token = readText(formData, "token");
+  const password = formData.get("password");
+  const confirmation = formData.get("confirm_password");
+  if (
+    !isValidOpaqueToken(token) ||
+    typeof password !== "string" ||
+    typeof confirmation !== "string" ||
+    !isValidPassword(password) ||
+    password !== confirmation
+  ) {
+    redirect(`/auth/reset-password?token=${encodeURIComponent(token)}&error=invalid-password`);
+  }
+
+  if (!(await resetPasswordWithToken(token, password))) {
+    redirect("/auth/reset-password?error=invalid-token");
+  }
+
+  await clearSession();
+  redirect("/?notice=password-reset");
 }
 
 export async function signOut() {
-  const { error } = await getNeonAuth().signOut();
-  if (error) {
-    console.error("Sign-out failed.", error.status);
-    redirect("/dashboard?error=sign-out-failed");
-  }
-
+  await clearSession();
   redirect("/");
 }
 
 export async function addPilgrim(formData: FormData) {
-  const approved = await requireApprovedUser();
-  if (!approved) redirect("/access-pending");
+  const user = await requireApprovedUser();
+  if (!user) redirect("/access-pending");
 
   const fullName = readText(formData, "full_name");
   const dateOfBirth = readText(formData, "date_of_birth");
@@ -108,48 +212,26 @@ export async function addPilgrim(formData: FormData) {
     redirect("/dashboard?error=invalid-profile");
   }
 
-  const client = await createDataApiClient();
-  const { error } = await client.from("pilgrims").insert({
-    owner_id: approved.user.id,
-    full_name: fullName,
-    details_ciphertext: encryptPilgrimDetails({
-      dateOfBirth,
-      phone,
-      idType,
-      idNumber,
-    }),
-  });
-
-  if (error) {
-    console.error("Unable to save pilgrim profile.", error.code);
-    redirect("/dashboard?error=save-failed");
-  }
+  await createPilgrimForUser(
+    user.id,
+    fullName,
+    encryptPilgrimDetails({ dateOfBirth, phone, idType, idNumber }),
+  );
 
   revalidatePath("/dashboard");
   redirect("/dashboard?notice=profile-saved");
 }
 
 export async function deletePilgrim(formData: FormData) {
-  const approved = await requireApprovedUser();
-  if (!approved) redirect("/access-pending");
+  const user = await requireApprovedUser();
+  if (!user) redirect("/access-pending");
 
   const id = readText(formData, "id");
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89a-f][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) {
     redirect("/dashboard?error=delete-failed");
   }
 
-  const client = await createDataApiClient();
-  const { error } = await client
-    .from("pilgrims")
-    .delete()
-    .eq("id", id)
-    .eq("owner_id", approved.user.id);
-
-  if (error) {
-    console.error("Unable to delete pilgrim profile.", error.code);
-    redirect("/dashboard?error=delete-failed");
-  }
-
+  await deletePilgrimForUser(user.id, id);
   revalidatePath("/dashboard");
   redirect("/dashboard?notice=profile-deleted");
 }
@@ -157,8 +239,8 @@ export async function deletePilgrim(formData: FormData) {
 export async function revealPilgrimId(
   formData: FormData,
 ): Promise<{ idNumber?: string; error?: string }> {
-  const approved = await requireApprovedUser();
-  if (!approved) {
+  const user = await requireApprovedUser();
+  if (!user) {
     return { error: "Your account does not have access. Sign in again and retry." };
   }
 
@@ -167,25 +249,10 @@ export async function revealPilgrimId(
     return { error: "This profile could not be found." };
   }
 
-  const client = await createDataApiClient();
-  const { data, error } = await client
-    .from("pilgrims")
-    .select("details_ciphertext")
-    .eq("id", id)
-    .eq("owner_id", approved.user.id)
-    .maybeSingle();
+  const ciphertext = await getPilgrimIdForUser(user.id, id);
+  if (!ciphertext) return { error: "This profile could not be found." };
 
-  if (error) {
-    console.error("Unable to load a pilgrim ID.", error.code);
-    return { error: "The ID could not be retrieved. Please try again." };
-  }
-  if (!data) {
-    return { error: "This profile could not be found." };
-  }
-
-  return {
-    idNumber: decryptPilgrimDetails(data.details_ciphertext).idNumber,
-  };
+  return { idNumber: decryptPilgrimDetails(ciphertext).idNumber };
 }
 
 export async function decideAccessRequest(formData: FormData) {
@@ -195,16 +262,14 @@ export async function decideAccessRequest(formData: FormData) {
   const userId = readText(formData, "user_id");
   const decision = readText(formData, "decision");
   if (
-    !/^[\w-]{1,255}$/.test(userId) ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89a-f][0-9a-f]{3}-[0-9a-f]{12}$/i.test(userId) ||
     (decision !== "approved" && decision !== "rejected")
   ) {
     redirect("/dashboard?error=approval-failed");
   }
 
-  const updated = await setUserAccess(userId, decision);
-  if (updated.length === 0) {
-    redirect("/dashboard?error=approval-failed");
-  }
+  const updated = await updateAccountAccess(userId, decision);
+  if (updated.length === 0) redirect("/dashboard?error=approval-failed");
 
   revalidatePath("/dashboard");
   redirect("/dashboard?notice=access-updated");

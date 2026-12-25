@@ -4,67 +4,82 @@ A private pilgrim profile manager and guided assistant for preparing TTD Special
 
 ## Features
 
-- Neon Auth email/password sign-up and sign-in, with email verification and administrator approval before profile access.
-- Per-user pilgrim profiles protected by Neon Data API row-level security.
-- Date of birth, contact number, ID type, and government ID number encrypted with AES-256-GCM in the server before storage.
-- Full government ID is hidden by default and can be revealed on demand by its owner.
-- Traveler selection and a non-binding fee estimate help prepare the booking. Users complete all booking steps on the official TTD site.
-- No TTD password, OTP, payment card number, or CVV is collected or stored.
+- App-managed email/password accounts with verified email and administrator approval before profile access.
+- Passwords are salted and hashed with Node.js scrypt; raw passwords are never stored.
+- Opaque, random session tokens are stored as SHA-256 hashes and issued in HTTP-only, secure, same-site cookies.
+- Email verification and password reset use single-use, expiring tokens stored only as hashes.
+- Sign-in and email-token requests have database-backed rate limits.
+- Pilgrim profile details are isolated by PostgreSQL row-level security and encrypted with AES-256-GCM before storage.
+- The app never collects TTD passwords, OTPs, payment card numbers, or CVVs.
 
 ## Requirements
 
 - Node.js 20.9 or newer
-- A Neon project with Neon Auth and the Data API enabled
+- A Neon PostgreSQL project
+- An SMTP account for verification and password-reset email
 - A Vercel project for hosted deployment
 
-## Neon setup
+## Neon database setup
 
-1. Create a Neon project and enable **Neon Auth** and the **Data API** for the database used by this application. Configure email/password sign-in and require email verification. For production verification emails, configure a reliable SMTP provider in Neon Auth.
+1. In Neon, open **SQL Editor** for the correct project/database and run [`neon/migrations/001_create_pilgrims_and_access.sql`](./neon/migrations/001_create_pilgrims_and_access.sql). This creates:
+   - `app_private.users`, storing account email, name, scrypt password hash, verification status, approval status, and role.
+   - Private sessions, verification-token, password-reset-token, and rate-limit tables.
+   - `public.pilgrims`, protected with row-level security.
 
-2. Apply [`neon/migrations/001_create_pilgrims_and_access.sql`](./neon/migrations/001_create_pilgrims_and_access.sql) in the Neon SQL Editor using a database owner/migration account. The migration creates:
-   - `public.pilgrims`, exposed through the Data API with owner-based RLS.
-   - `app_private.user_access`, which stores application approval state outside the Data API.
+   The migration is safe to rerun. If you previously ran the older migration, its unused `app_private.user_access` table is left in place; it is not used by this version.
 
-3. Create a restricted database role for the application server rather than using the database owner credentials in the running app. After applying the migration, grant it access to the approval table:
+2. Create a restricted database role named `darshan_app` in Neon’s **Roles** page. Give it a strong, unique password. Do not use the database owner role as the application connection.
+
+3. In the SQL Editor, grant that role only the application permissions:
 
    ```sql
-   create role darshan_app login password 'use-a-unique-strong-password';
    grant usage on schema app_private to darshan_app;
-   grant select, insert, update on app_private.user_access to darshan_app;
+   grant select, insert, update, delete on
+     app_private.users,
+     app_private.sessions,
+     app_private.email_verification_tokens,
+     app_private.password_reset_tokens,
+     app_private.auth_rate_limits
+     to darshan_app;
+   grant usage on schema public to darshan_app;
+   grant select, insert, delete on public.pilgrims to darshan_app;
    ```
 
-   Use this role's connection string for `DATABASE_URL`. Keep it server-only; never prefix it with `NEXT_PUBLIC_`. Store the password in a secret manager and rotate it if exposed.
+   The pilgrim RLS policies use a transaction-local user ID set by server-only code. Do not expose the `darshan_app` connection string to the browser or grant it to other users.
 
-4. Copy `.env.example` to `.env.local`, then configure:
-   - `NEON_AUTH_BASE_URL`: the auth URL shown in the Neon Auth settings.
-   - `NEON_AUTH_COOKIE_SECRET`: a new random secret of at least 32 characters. Generate one with `openssl rand -base64 32`.
-   - `NEON_DATA_API_URL`: the Neon Data API REST URL for the same database.
-   - `DATABASE_URL`: the restricted server-role connection string from step 3.
-   - `NEON_BOOTSTRAP_ADMIN_EMAIL`: the email address that will become the initial administrator after it signs up and verifies its email.
-   - `PILGRIM_ID_ENCRYPTION_KEY`: generate a fresh key with `openssl rand -base64 32`.
+## Environment setup
 
-5. Install and run locally:
+Copy `.env.example` to `.env.local` for local development. Configure these values:
 
-   ```bash
-   npm install
-   npm run dev
-   ```
+- `APP_BASE_URL`: `http://localhost:3000` locally; use your HTTPS Vercel domain in production.
+- `DATABASE_URL`: in Neon, click **Connect**, select the correct branch, database, and `darshan_app` role, then copy its connection string.
+- `BOOTSTRAP_ADMIN_EMAIL`: the email address for the first administrator. Keep this set until that account has verified its email.
+- `PILGRIM_ID_ENCRYPTION_KEY`: generate with `openssl rand -base64 32`. Back it up securely; losing it makes encrypted profile details unrecoverable.
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM`: use the SMTP settings from your email provider. Port `587` uses STARTTLS; port `465` uses implicit TLS.
 
-6. Sign up using the configured bootstrap administrator email and verify the email address. Sign in again; the app will provision that verified account as the administrator. Once the administrator has approved any other verified sign-ups, they can access their own profiles. Keep `NEON_BOOTSTRAP_ADMIN_EMAIL` server-only and do not share the account.
+Generate the encryption key locally in Terminal. Never put secrets in source code, prefix them with `NEXT_PUBLIC_`, or send them in chat.
+
+Install and run locally:
+
+```bash
+npm install
+npm run dev
+```
+
+Sign up using the bootstrap administrator email and verify it through the email link. On verification, that account becomes the initial administrator. Other verified sign-ups remain pending until an admin approves them. Users sign in with their email address and password.
 
 ## Deploy to Vercel
 
-Import the repository into Vercel and add all six environment variables from `.env.example` under **Project Settings → Environment Variables** for each environment that should run the app. `NEON_AUTH_COOKIE_SECRET` and the encryption key must also be available during the build. Add the deployed application origin to Neon Auth's trusted/allowed origins and verification callback settings. Apply the SQL migration before inviting users to sign up.
+In **Project Settings → Environment Variables**, add all nine values from `.env.example` for Production (and Preview if needed). Use the production HTTPS domain for `APP_BASE_URL`. Redeploy after changing environment variables.
 
-Do not commit `.env.local`, database URLs, auth secrets, or the encryption key.
+Do not commit `.env.local`, database URLs, SMTP credentials, or the encryption key. `.gitignore` ignores `.env*` files except `.env.example`.
 
 ## Sensitive-data operations
 
-- Losing `PILGRIM_ID_ENCRYPTION_KEY` makes existing encrypted profile details unrecoverable. Back it up securely; rotating it requires a planned decrypt/re-encrypt migration while the old key is still available.
-- Only Neon Auth sessions and the per-user Data API token are used for profile operations. The app server's database connection string is used only for approval state and is never sent to the browser.
-- RLS restricts profile reads, inserts, and deletes to the authenticated owner. Server actions also check approval before every profile operation.
-- Ask pilgrims for permission before storing their personal details. Delete profiles when they are no longer needed, and limit Vercel/Neon project access to trusted administrators.
-- Card details and OTPs must be entered only into the official TTD/payment flow. The app does not store or transmit them.
+- `DATABASE_URL` and SMTP credentials are server-only. Profile SQL always uses the authenticated user ID and the database enforces ownership through RLS.
+- Password-reset requests respond generically whether or not an account exists. Passwords are never logged or returned to the browser.
+- Ask pilgrims for permission before storing personal details. Delete profiles when no longer needed and limit Neon/Vercel access to trusted administrators.
+- Card details and OTPs belong only in the official TTD/payment flow; this app does not store or transmit them.
 
 ## Validation
 

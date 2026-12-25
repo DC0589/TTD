@@ -1,11 +1,10 @@
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { Suspense } from "react";
+import Link from "next/link";
 import { signIn, signUp } from "@/app/actions";
-import { isEncryptionKeyConfigured } from "@/lib/pilgrim-encryption";
-import { isDataApiConfigured } from "@/lib/neon/data-api";
-import { isDatabaseConfigured } from "@/lib/neon/access";
-import { getNeonAuth, isNeonAuthConfigured } from "@/lib/neon/auth";
+import { isCustomAuthConfigured } from "@/lib/auth/config";
+import { getCurrentUser } from "@/lib/auth/session";
 
 export const instant = false;
 
@@ -13,6 +12,7 @@ const errorMessages: Record<string, string> = {
   "sign-in-failed": "We could not sign you in. Check your email and password, then try again.",
   "sign-up-failed": "We could not create your account. Check the details or try signing in.",
   "invalid-sign-up": "Enter your name and a valid email, and use a password with at least 12 characters.",
+  "password-reset": "Your password was changed. Sign in with your new password.",
 };
 
 export default function Home(props: PageProps<"/">) {
@@ -27,18 +27,11 @@ async function HomeContent({
   searchParams,
 }: Pick<PageProps<"/">, "searchParams">) {
   await connection();
-  const configured =
-    isNeonAuthConfigured() &&
-    isDatabaseConfigured() &&
-    isDataApiConfigured() &&
-    isEncryptionKeyConfigured();
+  const configured = isCustomAuthConfigured();
 
   if (configured) {
-    const { data, error } = await getNeonAuth().getSession();
-    if (error) {
-      throw new Error(`Unable to verify the current session (${error.code}).`);
-    }
-    if (data?.user) redirect("/dashboard");
+    const user = await getCurrentUser();
+    if (user) redirect("/dashboard");
   }
 
   const params = await searchParams;
@@ -84,6 +77,9 @@ async function HomeContent({
                 Sign in <span aria-hidden="true">→</span>
               </button>
             </form>
+            <p className="auth-links">
+              <Link href="/auth/forgot-password">Forgot your password?</Link>
+            </p>
             <details className="auth-signup">
               <summary>Need an account? Create one</summary>
               <form action={signUp} className="form-stack">
@@ -109,7 +105,7 @@ async function HomeContent({
           <div className="setup-notice" role="status">
             <strong>Setup needed before sign-in</strong>
             <p>
-              Configure Neon Auth, the Neon database and Data API, and the
+              Configure the database, SMTP email delivery, app URL, and
               encryption key using the setup steps in the README.
             </p>
           </div>

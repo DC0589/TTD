@@ -9,14 +9,15 @@ import {
   revealPilgrimId,
   signOut,
 } from "@/app/actions";
+import { getPendingAccessRequests } from "@/lib/auth/accounts";
+import { getCurrentUser } from "@/lib/auth/session";
+import { isDatabaseConfigured } from "@/lib/neon/db";
+import { listPilgrimsForUser } from "@/lib/neon/pilgrims";
 import {
   decryptPilgrimDetails,
   isEncryptionKeyConfigured,
   maskIdNumber,
 } from "@/lib/pilgrim-encryption";
-import { ensureUserAccess, isDatabaseConfigured, listPendingAccess } from "@/lib/neon/access";
-import { getNeonAuth } from "@/lib/neon/auth";
-import { createDataApiClient, isDataApiConfigured } from "@/lib/neon/data-api";
 import { BookingPanel, type BookingProfile } from "./booking-panel";
 
 export const instant = false;
@@ -35,13 +36,6 @@ const errorMessages: Record<string, string> = {
   "approval-failed": "The access request could not be updated. Refresh and try again.",
 };
 
-type StoredPilgrim = {
-  id: string;
-  full_name: string;
-  details_ciphertext: string;
-  created_at: string;
-};
-
 export default function Dashboard(props: PageProps<"/dashboard">) {
   return (
     <Suspense fallback={<DashboardLoading />}>
@@ -56,33 +50,18 @@ async function DashboardContent({
   await connection();
   if (
     !isDatabaseConfigured() ||
-    !isDataApiConfigured() ||
     !isEncryptionKeyConfigured()
   ) redirect("/");
 
-  const { data, error: userError } = await getNeonAuth().getSession();
-  if (userError) {
-    throw new Error(`Unable to verify the current session (${userError.code}).`);
-  }
-  if (!data?.user) redirect("/");
-  const user = data.user;
-  if (!user.emailVerified) redirect("/auth/verify-email");
+  const currentUser = await getCurrentUser();
+  if (!currentUser) redirect("/");
+  if (!currentUser.email_verified_at) redirect("/auth/verify-email");
+  if (currentUser.status !== "approved") redirect("/access-pending");
 
-  const access = await ensureUserAccess(user);
-  if (!access || access.status !== "approved") redirect("/access-pending");
+  const user = currentUser;
+  const profileData = await listPilgrimsForUser(user.id);
 
-  const client = await createDataApiClient();
-  const { data: profileData, error } = await client
-    .from("pilgrims")
-    .select("id, full_name, details_ciphertext, created_at")
-    .order("created_at", { ascending: false });
-
-  if (error) {
-    console.error("Unable to load pilgrim profiles.", error.code);
-    throw new Error(`Unable to load pilgrim profiles (${error.code}).`);
-  }
-
-  const profiles: BookingProfile[] = ((profileData ?? []) as StoredPilgrim[]).map((row) => {
+  const profiles: BookingProfile[] = profileData.map((row) => {
     const details = decryptPilgrimDetails(row.details_ciphertext);
     return {
       id: row.id,
@@ -92,7 +71,7 @@ async function DashboardContent({
       maskedId: maskIdNumber(details.idNumber),
     };
   });
-  const pendingApprovals = access.role === "admin" ? await listPendingAccess() : [];
+  const pendingApprovals = user.role === "admin" ? await getPendingAccessRequests() : [];
   const params = await searchParams;
   const noticeKey = Array.isArray(params.notice) ? params.notice[0] : params.notice;
   const errorKey = Array.isArray(params.error) ? params.error[0] : params.error;
@@ -130,7 +109,7 @@ async function DashboardContent({
         {notice ? <div className="message notice" role="status">{notice}</div> : null}
         {errorMessage ? <div className="message notice" role="alert">{errorMessage}</div> : null}
 
-        {access.role === "admin" ? (
+        {user.role === "admin" ? (
           <section className="panel panel-body approval-panel" aria-labelledby="approvals-title">
             <div className="panel-heading">
               <div>
@@ -142,16 +121,16 @@ async function DashboardContent({
             {pendingApprovals.length ? (
               <ul className="approval-list">
                 {pendingApprovals.map((request) => (
-                  <li className="approval-row" key={request.user_id}>
-                    <span>{request.email}</span>
+                  <li className="approval-row" key={request.id}>
+                    <span>{request.name} · {request.email}</span>
                     <div className="approval-actions">
                       <form action={decideAccessRequest}>
-                        <input name="user_id" type="hidden" value={request.user_id} />
+                        <input name="user_id" type="hidden" value={request.id} />
                         <input name="decision" type="hidden" value="approved" />
                         <button className="button button-primary" type="submit">Approve</button>
                       </form>
                       <form action={decideAccessRequest}>
-                        <input name="user_id" type="hidden" value={request.user_id} />
+                        <input name="user_id" type="hidden" value={request.id} />
                         <input name="decision" type="hidden" value="rejected" />
                         <button className="button button-secondary" type="submit">Reject</button>
                       </form>

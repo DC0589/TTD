@@ -200,6 +200,21 @@ select:focus {
   text-align: center;
 }
 
+.auth-links {
+  margin: 14px 0 0;
+  color: var(--green);
+  font-size: 12px;
+  text-align: right;
+}
+
+.auth-links a {
+  text-decoration: none;
+}
+
+.auth-links a:hover {
+  text-decoration: underline;
+}
+
 .auth-footer {
   display: flex;
   width: min(100%, 470px);
