@@ -112,3 +112,14 @@ begin
   end loop;
 end
 $$;
+
+grant usage on schema app_private to darshan_app;
+grant select, insert, update, delete on
+  app_private.users,
+  app_private.sessions,
+  app_private.email_verification_tokens,
+  app_private.password_reset_tokens,
+  app_private.auth_rate_limits
+  to darshan_app;
+grant usage on schema public to darshan_app;
+grant select, insert, delete on public.pilgrims to darshan_app;

@@ -21,31 +21,31 @@ A private pilgrim profile manager and guided assistant for preparing TTD Special
 
 ## Neon database setup
 
-1. In Neon, open **SQL Editor** for the correct project/database and run [`neon/migrations/001_create_pilgrims_and_access.sql`](./neon/migrations/001_create_pilgrims_and_access.sql). This creates:
+1. Create a restricted database role named `darshan_app` in Neon’s **Roles** page. Give it a strong, unique password. Do not use the database owner role as the application connection. Create this role before the first migration workflow runs.
+
+2. The GitHub Actions workflow applies unapplied SQL files from `neon/migrations/` before deploying to Vercel. It creates:
    - `app_private.users`, storing account email, name, scrypt password hash, verification status, approval status, and role.
    - Private sessions, verification-token, password-reset-token, and rate-limit tables.
    - `public.pilgrims`, protected with row-level security.
 
-   The migration is safe to rerun. If you previously ran the older migration, its unused `app_private.user_access` table is left in place; it is not used by this version.
+   If you previously ran the older migration, its unused `app_private.user_access` table is left in place; it is not used by this version.
 
-2. Create a restricted database role named `darshan_app` in Neon’s **Roles** page. Give it a strong, unique password. Do not use the database owner role as the application connection.
+   The migration grants `darshan_app` only the required table permissions. The pilgrim RLS policies use a transaction-local user ID set by server-only code. Do not expose the `darshan_app` connection string to the browser or grant it to other users.
 
-3. In the SQL Editor, grant that role only the application permissions:
+## Automatic migrations and deployment
 
-   ```sql
-   grant usage on schema app_private to darshan_app;
-   grant select, insert, update, delete on
-     app_private.users,
-     app_private.sessions,
-     app_private.email_verification_tokens,
-     app_private.password_reset_tokens,
-     app_private.auth_rate_limits
-     to darshan_app;
-   grant usage on schema public to darshan_app;
-   grant select, insert, delete on public.pilgrims to darshan_app;
-   ```
+The workflow in [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml) runs on pushes to `main`. It lints and builds, applies each unapplied migration in a transaction, then deploys to Vercel. Applied files are recorded in `app_private.schema_migrations`; do not edit a migration after it has been applied—add a new numbered SQL file instead.
 
-   The pilgrim RLS policies use a transaction-local user ID set by server-only code. Do not expose the `darshan_app` connection string to the browser or grant it to other users.
+Before pushing to `main` with this workflow:
+
+1. In GitHub, open **Settings → Secrets and variables → Actions** and add:
+   - `NEON_MIGRATION_DATABASE_URL`: a Neon connection string for the production database using a role allowed to create/alter the app schema and tables. This is a separate, privileged migration credential; never use the restricted `darshan_app` URL here.
+   - `VERCEL_TOKEN`: a Vercel access token.
+   - `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID`: the IDs for the Vercel team/account and project.
+2. In Vercel, disable Git-triggered deployments for this project before pushing the workflow. GitHub Actions will deploy through the Vercel CLI only after the migration succeeds; leaving automatic Git deployments enabled can cause an unordered deployment.
+3. Protect the `main` branch. Anyone able to push workflow or migration changes can cause the privileged migration secret to be used.
+
+The restricted `DATABASE_URL` used by the running app remains a separate Vercel environment variable.
 
 ## Environment setup
 
@@ -70,7 +70,7 @@ Sign up using the bootstrap administrator email and verify it through the email 
 
 ## Deploy to Vercel
 
-In **Project Settings → Environment Variables**, add all nine values from `.env.example` for Production (and Preview if needed). Use the production HTTPS domain for `APP_BASE_URL`. Redeploy after changing environment variables.
+In **Project Settings → Environment Variables**, add all nine values from `.env.example` for Production. Use the production HTTPS domain for `APP_BASE_URL`. The GitHub workflow pulls the Vercel production settings when it builds and deploys.
 
 Do not commit `.env.local`, database URLs, SMTP credentials, or the encryption key. `.gitignore` ignores `.env*` files except `.env.example`.
 
