@@ -52,6 +52,25 @@ function isValidOpaqueToken(token: string) {
   return /^[A-Za-z0-9_-]{43}$/.test(token);
 }
 
+function getEmailErrorDetails(error: unknown) {
+  const details: {
+    name: string;
+    code?: string;
+    command?: string;
+    responseCode?: number;
+  } = {
+    name: error instanceof Error ? error.name : "Unknown error",
+  };
+  if (typeof error !== "object" || error === null) return details;
+
+  if ("code" in error && typeof error.code === "string") details.code = error.code;
+  if ("command" in error && typeof error.command === "string") details.command = error.command;
+  if ("responseCode" in error && typeof error.responseCode === "number") {
+    details.responseCode = error.responseCode;
+  }
+  return details;
+}
+
 export async function signIn(formData: FormData) {
   const email = readText(formData, "email").toLowerCase();
   const password = formData.get("password");
@@ -97,10 +116,7 @@ export async function signUp(formData: FormData) {
   try {
     await sendVerificationEmail(email, token);
   } catch (error) {
-    console.error(
-      "Verification email delivery failed.",
-      error instanceof Error ? error.name : "Unknown error",
-    );
+    console.error("Verification email delivery failed.", getEmailErrorDetails(error));
     redirect("/auth/verify-email?error=email-send-failed");
   }
 
@@ -119,10 +135,7 @@ export async function resendVerificationEmail(formData: FormData) {
     try {
       await sendVerificationEmail(email, token);
     } catch (error) {
-      console.error(
-        "Verification email delivery failed.",
-        error instanceof Error ? error.name : "Unknown error",
-      );
+      console.error("Verification email delivery failed.", getEmailErrorDetails(error));
       redirect("/auth/verify-email?error=email-send-failed");
     }
   }
@@ -151,10 +164,7 @@ export async function requestPasswordReset(formData: FormData) {
     try {
       await sendPasswordResetEmail(email, token);
     } catch (error) {
-      console.error(
-        "Password reset email delivery failed.",
-        error instanceof Error ? error.name : "Unknown error",
-      );
+      console.error("Password reset email delivery failed.", getEmailErrorDetails(error));
       redirect("/auth/forgot-password?error=email-send-failed");
     }
   }
