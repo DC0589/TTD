@@ -72,6 +72,8 @@ Sign up using the bootstrap administrator email and verify it through the email 
 
 In **Project Settings → Environment Variables**, add all nine values from `.env.example` for Production. Use the production HTTPS domain for `APP_BASE_URL`. The GitHub workflow pulls the Vercel production settings when it builds and deploys.
 
+For deployments with stale open tabs, Next.js uses Vercel's deployment ID for version-skew detection. In Vercel, enable **System Environment Variables** under **Settings → Environment Variables** and enable **Skew Protection** under **Settings → Advanced** if available for your plan. Redeploy after changing these settings. After any deployment, users with an old page open should reload before submitting a form.
+
 Do not commit `.env.local`, database URLs, SMTP credentials, or the encryption key. `.gitignore` ignores `.env*` files except `.env.example`.
 
 ## Sensitive-data operations
