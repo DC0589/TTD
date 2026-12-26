@@ -110,17 +110,21 @@ export async function signUp(formData: FormData) {
     redirect("/?error=sign-up-failed");
   }
 
-  const token = await createUnverifiedAccount(name, email, password);
-  if (!token) redirect("/?error=sign-up-failed");
-
-  try {
-    await sendVerificationEmail(email, token);
-  } catch (error) {
-    console.error("Verification email delivery failed.", getEmailErrorDetails(error));
-    redirect("/auth/verify-email?error=email-send-failed");
+  let token = await createUnverifiedAccount(name, email, password);
+  if (!token && (await consumeRateLimit("verify-email", email, 3))) {
+    token = await createVerificationToken(email);
   }
 
-  redirect("/auth/verify-email?status=sent");
+  if (token) {
+    try {
+      await sendVerificationEmail(email, token);
+    } catch (error) {
+      console.error("Verification email delivery failed.", getEmailErrorDetails(error));
+      redirect("/auth/verify-email?error=email-send-failed");
+    }
+  }
+
+  redirect("/auth/verify-email?status=requested");
 }
 
 export async function resendVerificationEmail(formData: FormData) {
